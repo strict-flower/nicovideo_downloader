@@ -1,6 +1,7 @@
 use crate::api_data::ApiData;
 use crate::seiga::SeigaDownloader;
 use crate::{Error, NicoVideoDownloader, UA_STRING};
+use cookie::time::{Duration, OffsetDateTime};
 use reqwest::header::{CONTENT_TYPE, ORIGIN, REFERER, USER_AGENT};
 use reqwest::{Client, Response};
 use reqwest_cookie_store::{CookieStore, CookieStoreMutex, RawCookie};
@@ -44,6 +45,7 @@ impl NicoVideo {
             cookie.set_domain("nicovideo.jp");
             cookie.set_secure(true);
             cookie.set_http_only(true);
+            cookie.set_expires(OffsetDateTime::now_utc() + Duration::days(365));
             cookies.insert_raw(&cookie, &url).unwrap();
         }
         let cookies_mutex = CookieStoreMutex::new(cookies);

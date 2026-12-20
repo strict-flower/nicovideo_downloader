@@ -26,6 +26,10 @@
             export PS1="(dev) > "
           '';
         };
+        packages = {
+          nicovideo-downloader = import ./default.nix { inherit pkgs; };
+          default = self.packages.${system}.nicovideo-downloader;
+        };
       }
     );
 }
