@@ -398,14 +398,13 @@ async fn convert_video(input_path: &Path, outfile: &Path) -> Result<(), Error> {
     ffmpeg
         .progress
         .for_each(|_x| {
-            if let Ok(x) = _x {
-                if let Some(t) = x.out_time {
+            if let Ok(x) = _x
+                && let Some(t) = x.out_time {
                     print!("\x1b[2K\r");
                     std::io::stdout().flush().unwrap();
                     print!("Processing {:?}{}", t, newline);
                     std::io::stdout().flush().unwrap();
                 }
-            }
             ready(())
         })
         .await;
