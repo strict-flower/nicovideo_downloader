@@ -14,10 +14,7 @@ pub struct NicoVideoDownloader {
 
 fn url_to_filename<'a>(url: &'a str, extension: &'a str) -> &'a str {
     let path = url.split_once('?').unwrap().0;
-    path.split('/')
-        .filter(|x| x.ends_with(&extension))
-        .next_back()
-        .unwrap()
+    path.split('/').rfind(|x| x.ends_with(&extension)).unwrap()
 }
 
 impl NicoVideoDownloader {

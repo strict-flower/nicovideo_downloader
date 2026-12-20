@@ -4,7 +4,6 @@ use crate::nicovideo::NicoVideo;
 use ffmpeg_cli::{FfmpegBuilder, Parameter as FFParam};
 use futures_util::{StreamExt, future::ready};
 use std::env;
-use std::fmt;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -29,10 +28,8 @@ pub enum Error {
     FFmpegError(#[from] ffmpeg_cli::Error),
     #[error("serde_json::Error")]
     SerdeJsonError(#[from] serde_json::Error),
-    #[error("cookie_store::CookieError")]
-    CookieError(#[from] cookie_store::CookieError),
-    #[error("cookie_store::RawCookieParseError")]
-    RawCookieParseError(#[from] cookie_store::RawCookieParseError),
+    #[error("reqwest_cookie_store::RawCookieParseError")]
+    RawCookieParseError(#[from] reqwest_cookie_store::RawCookieParseError),
     #[error("url::ParseError")]
     UrlParseError(#[from] url::ParseError),
     #[error("DownloadError")]
@@ -287,17 +284,17 @@ async fn download_video(nv: &NicoVideo, target: String) -> Result<(), Error> {
         Some(x) => x,
         None => return Ok(()),
     };
-    println!("[+] Title: {}", api_data.video.title);
+    println!("[+] Title: {}", api_data.title());
 
     let m3u8_url = nv.update_hls_cookie(&api_data, &target).await?;
     if is_debug() {
-        println!("master playlist is here: {}", &m3u8_url);
+        println!("master playlist is here: {}", m3u8_url);
     }
 
     let outfile = format!(
         "{}_{}.mp4",
         target,
-        sanitize_filename::sanitize(&api_data.video.title)
+        sanitize_filename::sanitize(api_data.title())
     );
     let outfile = Path::new(&outfile);
     if outfile.exists() {

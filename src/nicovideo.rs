@@ -37,13 +37,15 @@ impl NicoVideo {
 
     pub fn from_cookie_string(cookies_path: &Path, cookie_string: &str) -> Result<Self, Error> {
         let mut cookies = CookieStore::default();
-        let url = url::Url::parse("https://www.nicovideo.co.jp/")?;
-        cookies.store_response_cookies(
-            RawCookie::split_parse_encoded(cookie_string)
-                .filter_map(Result::ok)
-                .map(RawCookie::into_owned),
-            &url,
-        );
+        let url = url::Url::parse("https://nicovideo.jp/")?;
+        for cookie in RawCookie::split_parse_encoded(cookie_string) {
+            let mut cookie = cookie?.clone();
+            cookie.set_path("/");
+            cookie.set_domain("nicovideo.jp");
+            cookie.set_secure(true);
+            cookie.set_http_only(true);
+            cookies.insert_raw(&cookie, &url).unwrap();
+        }
         let cookies_mutex = CookieStoreMutex::new(cookies);
 
         Self::from_cookie_store(cookies_mutex, cookies_path)
@@ -56,6 +58,7 @@ impl NicoVideo {
             client: Arc::new(
                 Client::builder()
                     .cookie_provider(Arc::clone(&cookies_arc))
+                    .redirect(reqwest::redirect::Policy::none())
                     .build()
                     .unwrap(),
             ),
@@ -90,15 +93,29 @@ impl NicoVideo {
             }
 
             let api_data = &api_data["data"]["response"];
-
-            Ok(Some(serde_json::from_value(api_data.clone()).unwrap()))
+            if api_data.get("$watchV4").is_some() {
+                // ver. 4
+                Ok(Some(ApiData::V4(
+                    serde_json::from_value(api_data["$watchV4"]["data"].clone()).unwrap(),
+                )))
+            } else {
+                // old
+                Ok(Some(ApiData::Old(
+                    serde_json::from_value(api_data.clone()).unwrap(),
+                )))
+            }
         } else {
             Ok(None)
         }
     }
 
     pub async fn get_comments(&self, api_data: &ApiData) -> Result<serde_json::Value, Error> {
-        let comment = api_data.comment.as_ref().unwrap();
+        let comment = match api_data {
+            ApiData::Old(x) => &x.comment,
+            ApiData::V4(x) => &x.comment,
+        };
+
+        let comment = comment.as_ref().unwrap();
         let nv_comment = comment["nvComment"].clone();
 
         let req = json! {{
@@ -231,33 +248,20 @@ impl NicoVideo {
         api_data: &ApiData,
         video_id: &str,
     ) -> Result<String, Error> {
-        let domand = &api_data.media.domand;
-        let action_track_id = &api_data.client.watchTrackId;
+        let action_track_id = api_data.watch_track_id();
         let url = format!(
             "https://nvapi.nicovideo.jp/v1/watch/{}/access-rights/hls?actionTrackId={}",
             video_id, action_track_id
         );
         let id_video_domand = {
-            let mut videos = Vec::new();
-            videos.extend(&domand.videos);
-            videos.sort_by_key(|x| x.qualityLevel);
-            &videos
-                .iter()
-                .filter(|x| x.isAvailable)
-                .next_back()
-                .unwrap()
-                .id
+            let mut videos = api_data.videos();
+            videos.sort_by_key(|x| x.quality_level);
+            videos.iter().rfind(|x| x.is_available).unwrap().id.clone()
         };
         let id_audio_domand = {
-            let mut audios = Vec::new();
-            audios.extend(&domand.audios);
-            audios.sort_by_key(|x| x.qualityLevel);
-            &audios
-                .iter()
-                .filter(|x| x.isAvailable)
-                .next_back()
-                .unwrap()
-                .id
+            let mut audios = api_data.audios().clone();
+            audios.sort_by_key(|x| x.quality_level);
+            audios.iter().rfind(|x| x.is_available).unwrap().id.clone()
         };
         let req_json = json! {{
             "outputs": [
@@ -273,7 +277,7 @@ impl NicoVideo {
             .header(USER_AGENT, UA_STRING)
             .header(CONTENT_TYPE, "application/json")
             .header("X-Request-With", "https://www.nicovideo.jp")
-            .header("X-Access-Right-Key", &domand.accessRightKey)
+            .header("X-Access-Right-Key", api_data.access_right_key())
             .header("X-Frontend-Id", "6")
             .header("X-Frontend-Version", "0")
             .header("X-NicoNico-Language", "ja-jp")
@@ -310,66 +314,11 @@ impl NicoVideo {
         Ok(raw_html)
     }
 
-    async fn post(&self, url: &str, data: &Vec<(&str, &str)>) -> Result<Response, Error> {
-        let ret = self
-            .client
-            .post(url)
-            .header(USER_AGENT, UA_STRING)
-            .form(&data)
-            .send()
-            .await?;
-        Ok(ret)
-    }
-
     pub fn get_downloader(&self) -> NicoVideoDownloader {
         NicoVideoDownloader::new(self.client.clone())
     }
 
     pub fn get_seiga_downloader(&self) -> SeigaDownloader {
         SeigaDownloader::new(self.client.clone(), self.cookies.clone())
-    }
-}
-
-fn compute_totp(secret: &[u8], time: u64, period: u64, t0: u64, digits: usize) -> String {
-    use hmac::{Hmac, Mac};
-    use sha1::Sha1;
-
-    let t = (time - t0) / period;
-    let c = t.to_be_bytes();
-    let mut hmac = Hmac::<Sha1>::new_from_slice(secret).unwrap();
-    hmac.update(&c);
-    let hs = hmac.finalize();
-    let hs = hs.into_bytes();
-    let offset = (*hs.iter().last().unwrap() as usize) & 0xf;
-    let hs_sliced: [u8; 4] = (&hs[offset..(offset + 4)]).try_into().unwrap();
-    let s = u32::from_be_bytes(hs_sliced) & 0x7FFFFFFF;
-    let base = 10u32;
-    let s = s % (base.pow(digits as u32));
-    format!("{:0>digits$}", s)
-}
-
-#[cfg(test)]
-mod test {
-    #[test]
-    fn test_totp() {
-        use crate::nicovideo::compute_totp;
-
-        let k = b"12345678901234567890";
-        let time_list: [u64; 6] = [
-            59,
-            1111111109,
-            1111111111,
-            1234567890,
-            2000000000,
-            20000000000,
-        ];
-        let expected: [&str; 6] = [
-            "94287082", "07081804", "14050471", "89005924", "69279037", "65353130",
-        ];
-        let period = 30;
-        let t0 = 0;
-        for (t, e) in time_list.iter().zip(expected) {
-            assert_eq!(&compute_totp(k, *t, period, t0, 8), e);
-        }
     }
 }

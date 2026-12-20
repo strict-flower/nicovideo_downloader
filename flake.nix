@@ -18,6 +18,7 @@
           nativeBuildInputs = [ pkgs.pkg-config pkgs.openssl ];
           buildInputs = with pkgs; [
             rustup
+            ffmpeg
           ];
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (buildInputs ++ nativeBuildInputs);
           PKG_CONFIG_PATH = "${pkgs.openssl.dev}/lib/pkgconfig";
