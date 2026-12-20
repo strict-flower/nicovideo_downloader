@@ -3,7 +3,7 @@ use crate::seiga::SeigaDownloader;
 use crate::{Error, NicoVideoDownloader, UA_STRING};
 use reqwest::header::{CONTENT_TYPE, ORIGIN, REFERER, USER_AGENT};
 use reqwest::{Client, Response};
-use reqwest_cookie_store::{CookieStore, CookieStoreMutex};
+use reqwest_cookie_store::{CookieStore, CookieStoreMutex, RawCookie};
 use scraper::{Html, Selector};
 use serde_json::json;
 use std::fs::File;
@@ -20,10 +20,10 @@ pub struct NicoVideo {
 }
 
 impl NicoVideo {
-    pub fn new(cookies_path: &Path) -> Result<NicoVideo, Error> {
+    pub fn from_file(cookies_path: &Path) -> Result<Self, Error> {
         let cookies = {
             if !cookies_path.exists() {
-                Ok::<CookieStore, io::Error>(CookieStore::new(None))
+                Ok::<CookieStore, io::Error>(CookieStore::default())
             } else {
                 let reader = File::open(cookies_path).map(BufReader::new)?;
                 Ok(CookieStore::load_json(reader).unwrap())
@@ -31,7 +31,26 @@ impl NicoVideo {
         }?;
 
         let cookies_mutex = CookieStoreMutex::new(cookies);
-        let cookies_arc = Arc::new(cookies_mutex);
+
+        Self::from_cookie_store(cookies_mutex, cookies_path)
+    }
+
+    pub fn from_cookie_string(cookies_path: &Path, cookie_string: &str) -> Result<Self, Error> {
+        let mut cookies = CookieStore::default();
+        let url = url::Url::parse("https://www.nicovideo.co.jp/")?;
+        cookies.store_response_cookies(
+            RawCookie::split_parse_encoded(cookie_string)
+                .filter_map(Result::ok)
+                .map(RawCookie::into_owned),
+            &url,
+        );
+        let cookies_mutex = CookieStoreMutex::new(cookies);
+
+        Self::from_cookie_store(cookies_mutex, cookies_path)
+    }
+
+    pub fn from_cookie_store(store: CookieStoreMutex, cookies_path: &Path) -> Result<Self, Error> {
+        let cookies_arc = Arc::new(store);
 
         Ok(NicoVideo {
             client: Arc::new(
@@ -45,71 +64,9 @@ impl NicoVideo {
         })
     }
 
-    pub async fn login(
-        &self,
-        username: &str,
-        password: &str,
-        totp_secret: Option<&str>,
-    ) -> Result<(), Error> {
-        let form_data = vec![("mail_tel", username), ("password", password)];
-        let res = self
-            .client
-            .post("https://account.nicovideo.jp/login/redirector?site=niconico&next_url=%2F")
-            .header(USER_AGENT, UA_STRING)
-            .header(REFERER, "https://account.nicovideo.jp/login?site=niconico")
-            .header(reqwest::header::ACCEPT_LANGUAGE, "en-US,en;q=0.7,en;q=0.3") // for simple
-            .form(&form_data)
-            .send()
-            .await?;
-        let raw_html = &res.text().await?;
-        if raw_html.contains("2-Step Verification") {
-            // MFA flow
-            let secret = base32::decode(
-                base32::Alphabet::Rfc4648 { padding: true },
-                totp_secret.expect("Neeed to specify totp_secret"),
-            )
-            .expect("Invalid base32 string: totp secret");
-            let current = chrono::Local::now().timestamp() as u64;
-            let totp = compute_totp(&secret, current, 30, 0, 6);
-            let (next_url, device_name) = {
-                let html = Html::parse_fragment(raw_html);
-                let form_selector = Selector::parse("form").unwrap();
-                let form_elem = html.select(&form_selector).next().unwrap().value();
-                let name_selector = Selector::parse("input#deviceNameInput").unwrap();
-                let name_elem = html.select(&name_selector).next().unwrap().value();
-                (
-                    form_elem.attr("action").unwrap().to_string(),
-                    name_elem.attr("value").unwrap().to_string(),
-                )
-            };
-            // totp and device_name are String type, so it causes type incosistency between (&str, &'static str) and (&str, &String)
-            let totp: &str = &totp;
-            let device_name: &str = &device_name;
-            let form_data = vec![
-                ("otp", totp),
-                ("device_name", device_name),
-                ("is_mfa_trusted_device", "true"),
-                ("loginBtn", "Login"),
-            ];
-            let res = self
-                .post(
-                    &format!("https://account.nicovideo.jp{next_url}"),
-                    &form_data,
-                )
-                .await?
-                .text()
-                .await?;
-            if crate::is_debug() {
-                dbg!(res);
-            }
-        }
-        self.save_cookie().unwrap();
-        Ok(())
-    }
-
     pub async fn is_login(&self) -> Result<bool, Error> {
-        let raw_html = self.get_raw_html("https://www.nicovideo.jp/my").await?;
-        Ok(!raw_html.contains("\"login_status\":\"not_login\""))
+        let res = self.get("https://www.nicovideo.jp/my").await?;
+        Ok(res.status().as_u16() == 200)
     }
 
     pub async fn get_video_api_data(&self, video_id: &str) -> Result<Option<ApiData>, Error> {
@@ -329,7 +286,7 @@ impl NicoVideo {
         Ok(res["data"]["contentUrl"].as_str().unwrap().to_string())
     }
 
-    fn save_cookie(&self) -> Result<(), io::Error> {
+    pub(crate) fn save_cookie(&self) -> Result<(), io::Error> {
         let mut writer = File::create(self.cookies_path.as_path()).map(BufWriter::new)?;
         let store = self.cookies.lock().unwrap();
         store.save_json(&mut writer).unwrap();

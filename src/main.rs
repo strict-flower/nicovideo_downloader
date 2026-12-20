@@ -17,47 +17,29 @@ mod seiga;
 mod series;
 
 pub const UA_STRING: &str =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0";
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/162.0";
 
-macro_rules! error_impl {
-    ($name:ident, $t:ty) => {
-        impl From<$t> for Error {
-            fn from(err: $t) -> Self {
-                Error::$name(err)
-            }
-        }
-    };
-}
-
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum Error {
-    ReqwestError(reqwest::Error),
-    IOError(std::io::Error),
-    FFmpegError(ffmpeg_cli::Error),
-    SerdeJsonError(serde_json::Error),
+    #[error("reqwest::Error")]
+    ReqwestError(#[from] reqwest::Error),
+    #[error("std::io::Error")]
+    IOError(#[from] std::io::Error),
+    #[error("ffmpeg_cli::Error")]
+    FFmpegError(#[from] ffmpeg_cli::Error),
+    #[error("serde_json::Error")]
+    SerdeJsonError(#[from] serde_json::Error),
+    #[error("cookie_store::CookieError")]
+    CookieError(#[from] cookie_store::CookieError),
+    #[error("cookie_store::RawCookieParseError")]
+    RawCookieParseError(#[from] cookie_store::RawCookieParseError),
+    #[error("url::ParseError")]
+    UrlParseError(#[from] url::ParseError),
+    #[error("DownloadError")]
     DownloadError,
+    #[error("LongFileNameError")]
     LongFileNameError,
 }
-
-impl fmt::Display for Error {
-    fn fmt(self: &Error, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Error::ReqwestError(err) => write!(f, "{}", err),
-            Error::IOError(err) => write!(f, "{}", err),
-            Error::FFmpegError(err) => write!(f, "{}", err),
-            Error::SerdeJsonError(err) => write!(f, "{}", err),
-            Error::DownloadError => write!(f, "DownloadError"),
-            Error::LongFileNameError => write!(f, "LongFileNameError"),
-        }
-    }
-}
-
-impl std::error::Error for Error {}
-
-error_impl!(ReqwestError, reqwest::Error);
-error_impl!(IOError, std::io::Error);
-error_impl!(FFmpegError, ffmpeg_cli::Error);
-error_impl!(SerdeJsonError, serde_json::Error);
 
 pub fn is_debug() -> bool {
     env::var("NV_DEBUG").is_ok()
@@ -65,12 +47,14 @@ pub fn is_debug() -> bool {
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
-    let username = env::var("NV_USERNAME").unwrap_or("dummy".to_owned());
-    let password = env::var("NV_PASSWORD").unwrap_or("dummy".to_owned());
-    let totp_secret = env::var("NV_TOTP_SECRET").ok();
-    let totp_secret = totp_secret.as_deref();
     let cookies_path = Path::new("cookies.json");
-    let nv = NicoVideo::new(cookies_path).unwrap();
+    let nv = if let Ok(x) = env::var("NV_COOKIES") {
+        let nv = NicoVideo::from_cookie_string(cookies_path, &x)?;
+        nv.save_cookie()?;
+        nv
+    } else {
+        NicoVideo::from_file(cookies_path)?
+    };
     let mut args = env::args();
     let prog_name = args.next().unwrap();
 
@@ -80,12 +64,8 @@ async fn main() -> Result<(), Error> {
     }
 
     if !nv.is_login().await? {
-        println!("[+] Need login");
-        nv.login(&username, &password, totp_secret).await?;
-        if !nv.is_login().await? {
-            println!("[-] Login failed");
-            process::exit(1);
-        }
+        println!("[-] Login failed");
+        process::exit(1);
     }
     println!("[+] Login OK");
 
